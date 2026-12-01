@@ -1,0 +1,131 @@
+name: terraform-apply
+
+# Au merge sur main : apply de dev à partir du fichier de plan, puis apply de prod
+# derrière l'environnement GitHub "prod" (approbation obligatoire d'un autre membre).
+# À la demande (workflow_dispatch) : détection de dérive, ou redéploiement complet.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "envs/**"
+      - ".github/workflows/terraform-apply.yml"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "drift = détecter la dérive ; deploy = rejouer dev puis prod"
+        type: choice
+        options: [drift, deploy]
+        default: drift
+
+permissions:
+  contents: read
+
+# Jamais deux apply en parallèle sur le même state
+concurrency:
+  group: terraform-apply
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.13.3"
+  TF_IN_AUTOMATION: "true"
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+  TF_VAR_owner: ${{ vars.OWNER }}
+
+jobs:
+  apply-dev:
+    name: apply dev
+    if: github.event_name == 'push' || inputs.mode == 'deploy'
+    runs-on: ubuntu-latest
+    environment:
+      name: dev
+    defaults:
+      run:
+        working-directory: envs/dev
+    env:
+      TF_VAR_environment: dev
+      TF_VAR_max_size: 3
+      TF_VAR_app_secret: ${{ secrets.DEV_APP_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - run: terraform plan -input=false -no-color -lock-timeout=60s -out=tfplan
+      # Applique exactement le plan calculé à l'étape précédente, rien d'autre
+      - run: terraform apply -input=false -no-color tfplan
+      - name: URL de dev
+        run: echo "### dev : http://$(terraform output -raw alb_dns_name)" >> "$GITHUB_STEP_SUMMARY"
+
+  apply-prod:
+    name: apply prod
+    needs: apply-dev
+    runs-on: ubuntu-latest
+    # Environnement protégé : le job attend l'approbation d'un relecteur requis
+    environment:
+      name: prod
+    defaults:
+      run:
+        working-directory: envs/prod
+    env:
+      TF_VAR_environment: prod
+      TF_VAR_max_size: 4
+      TF_VAR_app_secret: ${{ secrets.PROD_APP_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - run: terraform plan -input=false -no-color -lock-timeout=60s -out=tfplan
+      - run: terraform apply -input=false -no-color tfplan
+      - name: URL de prod
+        run: echo "### prod : http://$(terraform output -raw alb_dns_name)" >> "$GITHUB_STEP_SUMMARY"
+
+  drift:
+    name: dérive (${{ matrix.env }})
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'drift'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: dev
+            max_size: 3
+          - env: prod
+            max_size: 4
+    defaults:
+      run:
+        working-directory: envs/${{ matrix.env }}
+    env:
+      TF_VAR_environment: ${{ matrix.env }}
+      TF_VAR_max_size: ${{ matrix.max_size }}
+      TF_VAR_app_secret: ${{ matrix.env == 'prod' && secrets.PROD_APP_SECRET || secrets.DEV_APP_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      # -detailedexitcode : 0 = aucun écart, 1 = erreur, 2 = l'infrastructure réelle diffère du code
+      - name: terraform plan -detailedexitcode
+        run: |
+          set +e
+          terraform plan -input=false -no-color -lock=false -detailedexitcode
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            echo "### ${{ matrix.env }} : aucune dérive" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$code" -eq 2 ]; then
+            echo "### ${{ matrix.env }} : DÉRIVE DÉTECTÉE (voir le plan dans les logs)" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Dérive détectée sur ${{ matrix.env }}"
+            exit 2
+          else
+            exit "$code"
+          fi

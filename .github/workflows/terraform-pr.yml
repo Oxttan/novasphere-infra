@@ -1,0 +1,130 @@
+name: terraform-pr
+
+# Sur chaque pull request vers main : fmt -check, validate, plan posté en commentaire, scan checkov.
+# Déclencheur pull_request (jamais pull_request_target) : le code de la PR ne reçoit les secrets
+# que si la branche est dans CE dépôt, pas depuis un fork.
+on:
+  pull_request:
+    branches: [main]
+
+# Permissions minimales du GITHUB_TOKEN
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: terraform-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: "1.13.3"
+  TF_IN_AUTOMATION: "true"
+  AWS_REGION: us-east-1
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - run: terraform fmt -check -recursive -diff
+
+  plan:
+    name: plan (${{ matrix.env }})
+    needs: fmt
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: dev
+            max_size: 3
+          - env: prod
+            max_size: 4
+    defaults:
+      run:
+        working-directory: envs/${{ matrix.env }}
+    env:
+      # Identifiants de session du Learner Lab du référent AWS (scripts/ci-secrets.sh)
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      # Variables Terraform : seules différences entre dev et prod
+      TF_VAR_environment: ${{ matrix.env }}
+      TF_VAR_owner: ${{ vars.OWNER }}
+      TF_VAR_max_size: ${{ matrix.max_size }}
+      # Secret de l'environnement concerné : jamais celui de l'autre
+      TF_VAR_app_secret: ${{ matrix.env == 'prod' && secrets.PROD_APP_SECRET || secrets.DEV_APP_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform init
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: terraform validate
+        run: terraform validate -no-color
+
+      - name: terraform plan
+        run: |
+          terraform plan -input=false -no-color -lock-timeout=60s -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: Commenter le plan sur la pull request
+        uses: actions/github-script@v7
+        env:
+          PLAN_DIR: envs/${{ matrix.env }}
+          ENV_NAME: ${{ matrix.env }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = `<!-- terraform-plan-${process.env.ENV_NAME} -->`;
+            let plan = fs.readFileSync(`${process.env.PLAN_DIR}/plan.txt`, 'utf8');
+            const max = 60000;
+            if (plan.length > max) plan = plan.slice(0, max) + '\n... (tronqué, voir les logs du job)';
+            const summary = (plan.match(/^Plan: .*$|^No changes\..*$/m) || ['(résumé introuvable)'])[0];
+            const body = `${marker}
+            ### Terraform plan — \`${process.env.ENV_NAME}\`
+            **${summary}**
+
+            <details><summary>Afficher le plan complet</summary>
+
+            \`\`\`terraform
+            ${plan}
+            \`\`\`
+            </details>
+
+            _Commit ${context.sha.substring(0, 7)}, run [#${context.runNumber}](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})_`;
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number, per_page: 100,
+            });
+            const previous = comments.find(c => c.body && c.body.includes(marker));
+            if (previous) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }
+
+  scan:
+    name: scan checkov
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet checkov
+      # soft-fail : le scan ne bloque pas la PR ; chaque résultat est traité dans SECURITE.md
+      - name: checkov
+        run: checkov -d envs --framework terraform --download-external-modules true --compact --soft-fail
