@@ -59,7 +59,8 @@ jobs:
       # Applique exactement le plan calculé à l'étape précédente, rien d'autre
       - run: terraform apply -input=false -no-color tfplan
       - name: URL de dev
-        run: echo "### dev : http://$(terraform output -raw alb_dns_name)" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "### dev : http://$(terraform output -raw alb_dns_name)" >> "$GITHUB_STEP_SUMMARY"
 
   apply-prod:
     name: apply prod
@@ -85,7 +86,8 @@ jobs:
       - run: terraform plan -input=false -no-color -lock-timeout=60s -out=tfplan
       - run: terraform apply -input=false -no-color tfplan
       - name: URL de prod
-        run: echo "### prod : http://$(terraform output -raw alb_dns_name)" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "### prod : http://$(terraform output -raw alb_dns_name)" >> "$GITHUB_STEP_SUMMARY"
 
   drift:
     name: dérive (${{ matrix.env }})
