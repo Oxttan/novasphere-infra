@@ -1,5 +1,17 @@
 # Règles d'équipe
 
+## Projet réalisé seul : écarts assumés
+
+Le projet est mené par une seule personne (Oxttan), qui est à la fois référent Git et référent AWS.
+GitHub interdit d'approuver sa propre pull request, d'où trois adaptations, à faire valider par l'intervenant :
+
+- protection de `main` : pull request obligatoire, mais **0 approbation requise** (sinon aucun merge possible) ;
+- environnement `prod` : le relecteur requis est l'auteur lui-même (`Prevent self-review` désactivé) ;
+- la relecture consiste à lire le plan posté en commentaire **avant** de merger, puis à relire le plan de prod avant d'approuver.
+
+Les autres protections restent actives et s'appliquent aussi à l'administrateur : pas de push direct sur `main`,
+pas de force-push, prod déployable uniquement depuis `main`.
+
 ## Git
 
 - On ne pousse **jamais** directement sur `main` : une branche par changement, nommée `type/sujet`
