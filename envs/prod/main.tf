@@ -16,7 +16,7 @@ data "aws_ami" "al2023" {
 
 # Le module de l'équipe, appelé par tag : dev et prod utilisent exactement la même version.
 module "webstack" {
-  source = "git::https://github.com/Oxttan/terraform-aws-webstack.git?ref=v1.0.0"
+  source = "git::https://github.com/Oxttan/terraform-aws-webstack.git?ref=v1.1.0"
 
   project               = var.project
   environment           = var.environment
