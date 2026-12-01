@@ -1,0 +1,68 @@
+# ============================================================================
+# DOCUMENTAIRE — NON APPLIQUÉ DANS LE LEARNER LAB
+# L'extension .exemple empêche Terraform de lire ce fichier.
+#
+# Sur un compte AWS classique, la CI n'aurait AUCUN secret AWS stocké dans GitHub :
+# GitHub Actions présente un jeton OIDC signé, AWS STS le vérifie auprès du fournisseur
+# ci-dessous et renvoie des identifiants temporaires pour le rôle, seulement si le dépôt,
+# la branche ou l'environnement correspondent à la condition "sub".
+#
+# Dans le Learner Lab, iam:CreateOpenIDConnectProvider et iam:CreateRole sont refusés :
+# on stocke donc les 3 identifiants de session du lab en secrets du dépôt (scripts/ci-secrets.sh).
+# Doc : https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services
+# ============================================================================
+
+resource "aws_iam_openid_connect_provider" "github" {
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
+}
+
+data "aws_iam_policy_document" "ci_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    # Seuls ce dépôt et ses environnements GitHub dev/prod peuvent endosser le rôle
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values = [
+        "repo:Oxttan/novasphere-infra:environment:dev",
+        "repo:Oxttan/novasphere-infra:environment:prod",
+        "repo:Oxttan/novasphere-infra:pull_request",
+      ]
+    }
+  }
+}
+
+resource "aws_iam_role" "ci" {
+  name               = "novasphere-github-ci"
+  assume_role_policy = data.aws_iam_policy_document.ci_trust.json
+}
+
+# À restreindre aux services utilisés (EC2, ELB, Auto Scaling, SSM, S3 du state) en production réelle
+resource "aws_iam_role_policy_attachment" "ci_power_user" {
+  role       = aws_iam_role.ci.name
+  policy_arn = "arn:aws:iam::aws:policy/PowerUserAccess"
+}
+
+# Côté workflow, les secrets AWS_* disparaissent et sont remplacés par :
+#
+#   permissions:
+#     id-token: write
+#     contents: read
+#   steps:
+#     - uses: aws-actions/configure-aws-credentials@v4
+#       with:
+#         role-to-assume: arn:aws:iam::<ACCOUNT_ID>:role/novasphere-github-ci
+#         aws-region: us-east-1

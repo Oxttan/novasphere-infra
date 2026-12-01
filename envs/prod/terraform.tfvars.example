@@ -1,0 +1,10 @@
+# Modèle : copier en terraform.tfvars (jamais commité, exclu par .gitignore).
+# Le secret n'est PAS ici : il se passe par variable d'environnement,
+#   export TF_VAR_app_secret="..."   (en CI : secret GitHub DEV_APP_SECRET / PROD_APP_SECRET)
+
+environment   = "prod"
+owner         = "equipe-novasphere"
+instance_type = "t3.micro"
+min_size      = 2
+max_size      = 4
+page_message  = "Bienvenue sur NovaSphere"
