@@ -58,7 +58,7 @@ variable "instance_profile_name" {
 variable "page_message" {
   description = "Message affiché sur la page d'accueil."
   type        = string
-  default     = "NovaSphere : premiere mise en ligne par la CI"
+  default     = "NovaSphere : demo de soutenance"
 }
 
 # Secret applicatif : ephemeral = jamais écrit dans le plan ni dans le state.
